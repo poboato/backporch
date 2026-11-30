@@ -169,11 +169,23 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <remarks>
     /// Unencrypted, because that is the only form a reverse proxy can read without a
     /// passphrase prompt at every start. It is created readable only by the account
-    /// that owns this process; anything that needs it, such as a proxy running as a
-    /// different user, should be given access through group ownership on the containing
-    /// directory rather than by widening the file.
+    /// that owns this process. A proxy running as a different user cannot read it
+    /// unless <see cref="PemPrivateKeyGroupReadable"/> is set.
     /// </remarks>
     public string PemPrivateKeyPath { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the PEM private key is also readable by
+    /// its directory's group (mode 0640 rather than 0600).
+    /// </summary>
+    /// <remarks>
+    /// A reverse proxy usually runs as another account, and a 0600 file is closed to it
+    /// whatever the permissions on the directory around it. The group is never named
+    /// here: the key takes its directory's group when that directory has the setgid
+    /// bit, so the host's administrator decides who may read it with <c>chgrp</c> and
+    /// <c>chmod 2750</c>, outside anything a web form can change. Off by default.
+    /// </remarks>
+    public bool PemPrivateKeyGroupReadable { get; set; }
 
     /// <summary>
     /// Gets or sets where to reach Docker in order to list the other applications running

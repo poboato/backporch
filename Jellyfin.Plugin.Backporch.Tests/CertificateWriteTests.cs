@@ -19,14 +19,100 @@ public class CertificateWriteTests
     private static extern uint SetProcessUmask(uint mask);
 #pragma warning restore SYSLIB1054
 
+    private const UnixFileMode Secret = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    private const UnixFileMode GroupSecret = Secret | UnixFileMode.GroupRead;
+    private const UnixFileMode Public = GroupSecret | UnixFileMode.OtherRead;
+
     private static Task WriteAsync(string path, byte[] pfx, bool secret = true)
+        => WriteAsync(path, pfx, secret ? Secret : Public);
+
+    private static Task WriteAsync(string path, byte[] pfx, UnixFileMode mode)
     {
         var method = typeof(AcmeService).GetMethod(
             "WriteCertificateAsync",
             BindingFlags.NonPublic | BindingFlags.Static)
             ?? throw new InvalidOperationException("WriteCertificateAsync is missing.");
 
-        return (Task)method.Invoke(null, new object[] { path, pfx, secret, CancellationToken.None })!;
+        return (Task)method.Invoke(null, new object[] { path, pfx, mode, CancellationToken.None })!;
+    }
+
+    /// <summary>
+    /// A proxy running as another account can read the key only through its group, so
+    /// the opt-in mode has to survive a restrictive umask exactly as the public chain
+    /// does, and must not leak a read bit to everyone else.
+    /// </summary>
+    [Fact]
+    public async Task GroupReadableKey_Is0640EvenUnderARestrictiveUmask()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var dir = NewDirectory();
+        var path = Path.Combine(dir, "key.pem");
+        var previous = SetProcessUmask(0x3F); // 077
+
+        try
+        {
+            await WriteAsync(path, new byte[] { 1, 2, 3 }, GroupSecret);
+            Assert.Equal(GroupSecret, File.GetUnixFileMode(path));
+        }
+        finally
+        {
+            SetProcessUmask(previous);
+            System.IO.Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The whole mechanism rests on the kernel giving a new file its setgid directory's
+    /// group. Proven here with a group this test account belongs to other than its
+    /// primary one, when it has one; otherwise there is nothing to tell apart.
+    /// </summary>
+    [Fact]
+    public async Task GroupReadableKey_TakesTheSetgidDirectorysGroup()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var dir = NewDirectory();
+
+        try
+        {
+            var groups = Run("id", "-G").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var primary = Run("id", "-g");
+            var other = groups.FirstOrDefault(g => g != primary);
+            if (other is null)
+            {
+                return;
+            }
+
+            Run("chgrp", other + " " + dir);
+            File.SetUnixFileMode(dir, File.GetUnixFileMode(dir) | UnixFileMode.SetGroup);
+
+            var path = Path.Combine(dir, "key.pem");
+            await WriteAsync(path, new byte[] { 1, 2, 3 }, GroupSecret);
+
+            Assert.Equal(other, Run("stat", "-c %g " + path));
+            Assert.Equal(GroupSecret, File.GetUnixFileMode(path));
+        }
+        finally
+        {
+            System.IO.Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private static string Run(string file, string arguments)
+    {
+        using var process = System.Diagnostics.Process.Start(
+            new System.Diagnostics.ProcessStartInfo(file, arguments) { RedirectStandardOutput = true })
+            ?? throw new InvalidOperationException(file + " did not start.");
+        var output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        return output.Trim();
     }
 
     /// <summary>

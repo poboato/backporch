@@ -263,6 +263,13 @@ await page.waitForTimeout(300);
 const pem = await page.evaluate(() => window.__state.config);
 assert(pem.PemCertificatePath === '/etc/ssl/backporch/fullchain.pem', 'PEM chain path saved');
 assert(pem.PemPrivateKeyPath === '/etc/ssl/backporch/privkey.pem', 'PEM key path saved');
+assert(pem.PemPrivateKeyGroupReadable === false, 'the key stays owner-only unless asked');
+
+await page.check('#bpPemKeyGroup');
+await page.click('#bpSaveAdvanced');
+await page.waitForTimeout(300);
+const pemGroup = await page.evaluate(() => window.__state.config);
+assert(pemGroup.PemPrivateKeyGroupReadable === true, 'group read on the key is saved when ticked');
 
 // Extra names: entered one per line, saved as a list, and blank lines dropped.
 await page.fill('#bpExtraDomains', 'home.example.com\n\n  sonarr.example.com  \n');

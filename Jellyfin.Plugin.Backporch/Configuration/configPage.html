@@ -337,8 +337,20 @@
                         <label class="inputLabel inputLabelUnfocused" for="bpPemKey">Private key (PEM) path</label>
                         <input is="emby-input" type="text" id="bpPemKey" autocomplete="off" placeholder="/etc/ssl/backporch/privkey.pem" />
                         <div class="fieldDescription">
-                            Written readable only by the account running this server. Give the proxy
-                            access through the containing directory rather than widening this file.
+                            Written readable only by the account running this server, unless the box
+                            below is ticked.
+                        </div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input is="emby-checkbox" type="checkbox" id="bpPemKeyGroup" />
+                            <span>Let the key folder's group read the private key</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">
+                            For a proxy that runs as a different account. Writes the key as 0640 instead
+                            of 0600. The key takes its folder's group only when that folder has the
+                            setgid bit, so on the host run <code>chgrp &lt;proxy group&gt;</code> and
+                            <code>chmod 2750</code> on the folder first.
                         </div>
                     </div>
                     <div class="inputContainer">
@@ -842,6 +854,7 @@
                 cfg.CertificatePath = q('#bpCertPathInput').value.trim();
                 cfg.PemCertificatePath = q('#bpPemCert').value.trim();
                 cfg.PemPrivateKeyPath = q('#bpPemKey').value.trim();
+                cfg.PemPrivateKeyGroupReadable = q('#bpPemKeyGroup').checked;
                 cfg.RenewDaysBeforeExpiry = parseInt(q('#bpRenewDays').value, 10) || 30;
                 cfg.DnsPropagationSeconds = parseInt(q('#bpPropagation').value, 10) || 60;
                 cfg.DirectoryUrl = q('#bpDirectoryUrl').value.trim();
@@ -882,6 +895,7 @@
                 q('#bpCertPathInput').value = cfg.CertificatePath || '';
                 q('#bpPemCert').value = cfg.PemCertificatePath || '';
                 q('#bpPemKey').value = cfg.PemPrivateKeyPath || '';
+                q('#bpPemKeyGroup').checked = !!cfg.PemPrivateKeyGroupReadable;
                 q('#bpRenewDays').value = cfg.RenewDaysBeforeExpiry || 30;
                 q('#bpPropagation').value = cfg.DnsPropagationSeconds || 60;
                 q('#bpDirectoryUrl').value = cfg.DirectoryUrl || '';
