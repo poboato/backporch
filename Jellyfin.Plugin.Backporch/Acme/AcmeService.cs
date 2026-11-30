@@ -668,7 +668,7 @@ public sealed class AcmeService
             var pfx = BuildPfx(chain, privateKey, config.CertificatePassword);
 
             _state.Report(IssuancePhase.WritingCertificate, "Writing the certificate to disk…");
-            await WriteCertificateAsync(config.CertificatePath, pfx, secret: true, cancellationToken)
+            await WriteCertificateAsync(config.CertificatePath, pfx, SecretMode, cancellationToken)
                 .ConfigureAwait(false);
             await WritePemAsync(config, chain, privateKey, cancellationToken).ConfigureAwait(false);
 
@@ -929,16 +929,21 @@ public sealed class AcmeService
                 await WriteCertificateAsync(
                     config.PemCertificatePath,
                     Encoding.ASCII.GetBytes(pem.ToString()),
-                    secret: false,
+                    PublicMode,
                     cancellationToken).ConfigureAwait(false);
             }
 
             if (!string.IsNullOrWhiteSpace(config.PemPrivateKeyPath))
             {
+                if (config.PemPrivateKeyGroupReadable)
+                {
+                    WarnUnlessGroupInherited(config.PemPrivateKeyPath);
+                }
+
                 await WriteCertificateAsync(
                     config.PemPrivateKeyPath,
                     Encoding.ASCII.GetBytes(privateKey.ToPem()),
-                    secret: true,
+                    config.PemPrivateKeyGroupReadable ? GroupSecretMode : SecretMode,
                     cancellationToken).ConfigureAwait(false);
             }
 
@@ -959,21 +964,65 @@ public sealed class AcmeService
         }
     }
 
+    /// <summary>A file holding a private key, readable by the server account alone.</summary>
+    private const UnixFileMode SecretMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
     /// <summary>
-    /// Writes the bundle to a temporary file, restricts it to the server account, then
+    /// A private key that the containing directory's group may also read: the only way a
+    /// reverse proxy running as another account can load it at all.
+    /// </summary>
+    private const UnixFileMode GroupSecretMode = SecretMode | UnixFileMode.GroupRead;
+
+    /// <summary>A file holding only public certificates.</summary>
+    private const UnixFileMode PublicMode = GroupSecretMode | UnixFileMode.OtherRead;
+
+    /// <summary>
+    /// Warns when a group-readable key would land with a group nobody chose.
+    /// </summary>
+    /// <remarks>
+    /// The group on a new file is the creating process's own (root, inside the official
+    /// container) unless its directory carries the setgid bit, in which case it is the
+    /// directory's. So the administrator chooses the group with <c>chgrp</c> and
+    /// <c>chmod g+s</c> on the directory, and this plugin never names a group itself:
+    /// a field in a web form able to hand a private key to any group on the host would
+    /// be a far larger thing to get wrong. Without the bit the key is still safe, just
+    /// readable by the wrong group, which is worth saying in the log.
+    /// </remarks>
+    private void WarnUnlessGroupInherited(string keyPath)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var parent = Path.GetDirectoryName(Path.GetFullPath(keyPath));
+        if (string.IsNullOrEmpty(parent)
+            || !System.IO.Directory.Exists(parent)
+            || !File.GetUnixFileMode(parent).HasFlag(UnixFileMode.SetGroup))
+        {
+            _logger.LogWarning(
+                "The private key is set to be readable by its directory's group, but {Directory} "
+                + "does not exist or lacks the setgid bit, so the key will carry this server's own "
+                + "group. Create it with the proxy's group and run chmod 2750 on it.",
+                parent);
+        }
+    }
+
+    /// <summary>
+    /// Writes the bundle to a temporary file, created at its final permissions, then
     /// moves it into place — so a reader never observes a half-written certificate.
     /// </summary>
     /// <param name="path">Where the file should end up.</param>
     /// <param name="content">The bytes to write.</param>
-    /// <param name="secret">
-    /// Whether the content carries a private key, and so must never be readable by
-    /// anyone but the server account.
+    /// <param name="mode">
+    /// The permissions the file should have: <see cref="SecretMode"/> for anything
+    /// carrying a private key unless a proxy has been granted group access to it.
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     private static async Task WriteCertificateAsync(
         string path,
         byte[] content,
-        bool secret,
+        UnixFileMode mode,
         CancellationToken cancellationToken)
     {
         var parent = Path.GetDirectoryName(path);
@@ -1011,10 +1060,7 @@ public sealed class AcmeService
 
         if (!OperatingSystem.IsWindows())
         {
-            options.UnixCreateMode = secret
-                ? UnixFileMode.UserRead | UnixFileMode.UserWrite
-                : UnixFileMode.UserRead | UnixFileMode.UserWrite
-                    | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
+            options.UnixCreateMode = mode;
         }
 
         try
@@ -1027,16 +1073,13 @@ public sealed class AcmeService
             }
 
             // UnixCreateMode is applied through open(2) and so is masked by the process
-            // umask. Jellyfin's images expose UMASK, and at 077 the chain a proxy is
-            // meant to read arrives at 0600 with nothing on screen to explain why. Only
-            // the public half is re-stated: the secret half is never widened, and a umask
-            // that made it tighter than asked for is a stricter answer, not a wrong one.
-            if (!secret && !OperatingSystem.IsWindows())
+            // umask. Jellyfin's images expose UMASK, and at 077 a file a proxy is meant
+            // to read arrives at 0600 with nothing on screen to explain why. So any mode
+            // that grants access beyond the owner is re-stated exactly; never more than
+            // was asked for, and on the temporary name, before anyone can open it.
+            if (mode != SecretMode && !OperatingSystem.IsWindows())
             {
-                File.SetUnixFileMode(
-                    temp,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite
-                        | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+                File.SetUnixFileMode(temp, mode);
             }
 
             // Rename keeps the mode, and replaces the old bundle in one step, so a

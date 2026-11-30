@@ -88,8 +88,18 @@ under Advanced and every issuance also writes:
 - the private key, created `0600` from the outset, never chmod-ed into place.
 
 The proxy in front of your other applications then reads the same certificate
-this server uses. Give it access through group ownership on the containing
-directory rather than by widening the key.
+this server uses. A proxy running as a different account cannot open a `0600`
+key, whatever the directory around it allows, so tick **Let the key folder's
+group read the private key** as well. The key is then written `0640`, and takes
+the group of its folder when that folder has the setgid bit. The group is
+chosen on the host, never in the plugin:
+
+```bash
+sudo install -d -m 2750 -g <proxy group> /path/to/backporch-pem
+```
+
+Without the setgid bit the key lands with this server's own group (root, in the
+official container), and the log says so.
 
 Two things worth knowing before you rely on it:
 
