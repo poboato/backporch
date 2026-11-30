@@ -7,10 +7,9 @@ using Xunit;
 namespace Jellyfin.Plugin.Backporch.Tests;
 
 /// <summary>
-/// Renewal used to be decided by expiry alone, which was right while a certificate
-/// carried one name and could never change. Now that names can be added after issuance,
-/// expiry is no longer the only reason a certificate is out of date: the one on disk can
-/// be perfectly valid for another two months and still not cover what was asked for.
+/// Expiry is not the only reason a certificate is out of date: after the domain is
+/// changed, the one on disk can be valid for another two months and still not cover
+/// the name Jellyfin is now reached at.
 /// </summary>
 public sealed class RenewalNameCoverageTests : IDisposable
 {
@@ -56,41 +55,24 @@ public sealed class RenewalNameCoverageTests : IDisposable
         return path;
     }
 
-    private PluginConfiguration Configured(string path, string domain, params string[] extra)
+    private PluginConfiguration Configured(string path, string domain)
         => new()
         {
             CertificatePath = path,
             CertificatePassword = Password,
             CertificateExpiryUtc = DateTime.UtcNow.AddDays(89),
             RenewDaysBeforeExpiry = 30,
-            Domain = domain,
-            ExtraDomains = extra.ToList()
+            Domain = domain
         };
 
     [Fact]
-    public void ACertificateCoveringEveryNameIsLeftAlone()
+    public void ACertificateCoveringTheDomainIsLeftAlone()
     {
-        var path = WriteCertificate("media.example.com", "books.example.com");
-        var config = Configured(path, "media.example.com", "books.example.com");
+        var path = WriteCertificate("media.example.com");
+        var config = Configured(path, "media.example.com");
 
         Assert.Empty(AcmeService.MissingNames(config));
         Assert.False(AcmeService.NeedsRenewal(config));
-    }
-
-    /// <summary>
-    /// The regression this exists for. Adding a name and saving used to change nothing:
-    /// the daily task read an expiry two months out, answered "no action needed", and
-    /// went on answering it — while the new name served nothing and the setup page said
-    /// the certificate was valid and renewing automatically.
-    /// </summary>
-    [Fact]
-    public void ANameAddedAfterIssuanceForcesRenewal()
-    {
-        var path = WriteCertificate("media.example.com");
-        var config = Configured(path, "media.example.com", "books.example.com");
-
-        Assert.True(AcmeService.NeedsRenewal(config));
-        Assert.Equal(new[] { "books.example.com" }, AcmeService.MissingNames(config));
     }
 
     [Fact]
@@ -142,7 +124,7 @@ public sealed class RenewalNameCoverageTests : IDisposable
         var path = Path.Combine(_directory, "certificate.pfx");
         File.WriteAllBytes(path, new byte[] { 0x00, 0x01, 0x02, 0x03 });
 
-        var config = Configured(path, "media.example.com", "books.example.com");
+        var config = Configured(path, "cinema.example.com");
 
         Assert.Empty(AcmeService.MissingNames(config));
         Assert.False(AcmeService.NeedsRenewal(config));
@@ -156,7 +138,7 @@ public sealed class RenewalNameCoverageTests : IDisposable
     public void TheWrongPasswordFallsBackToExpiry()
     {
         var path = WriteCertificate("media.example.com");
-        var config = Configured(path, "media.example.com", "books.example.com");
+        var config = Configured(path, "cinema.example.com");
         config.CertificatePassword = "not-the-password";
 
         Assert.Empty(AcmeService.MissingNames(config));
@@ -166,18 +148,18 @@ public sealed class RenewalNameCoverageTests : IDisposable
     /// <summary>
     /// Reading the names is memoised so the setup page's two-second poll does not re-open
     /// a PKCS#12 each time. A cache allowed to go stale would put the original bug
-    /// straight back: a certificate that has just gained a name would still read as
-    /// missing it, and one that lost a name would read as covering it.
+    /// straight back: a certificate just reissued for a new domain would still read as
+    /// missing it.
     /// </summary>
     [Fact]
     public void ReplacingTheCertificateIsNoticed()
     {
         var path = WriteCertificate("media.example.com");
-        var config = Configured(path, "media.example.com", "books.example.com");
+        var config = Configured(path, "cinema.example.com");
 
-        Assert.Equal(new[] { "books.example.com" }, AcmeService.MissingNames(config));
+        Assert.Equal(new[] { "cinema.example.com" }, AcmeService.MissingNames(config));
 
-        WriteCertificate("media.example.com", "books.example.com");
+        WriteCertificate("cinema.example.com");
 
         Assert.Empty(AcmeService.MissingNames(config));
     }

@@ -19,140 +19,19 @@ public class CertificateWriteTests
     private static extern uint SetProcessUmask(uint mask);
 #pragma warning restore SYSLIB1054
 
-    private const UnixFileMode Secret = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-    private const UnixFileMode GroupSecret = Secret | UnixFileMode.GroupRead;
-    private const UnixFileMode Public = GroupSecret | UnixFileMode.OtherRead;
-
-    private static Task WriteAsync(string path, byte[] pfx, bool secret = true)
-        => WriteAsync(path, pfx, secret ? Secret : Public);
-
-    private static Task WriteAsync(string path, byte[] pfx, UnixFileMode mode)
+    private static Task WriteAsync(string path, byte[] pfx)
     {
         var method = typeof(AcmeService).GetMethod(
             "WriteCertificateAsync",
             BindingFlags.NonPublic | BindingFlags.Static)
             ?? throw new InvalidOperationException("WriteCertificateAsync is missing.");
 
-        return (Task)method.Invoke(null, new object[] { path, pfx, mode, CancellationToken.None })!;
+        return (Task)method.Invoke(null, new object[] { path, pfx, CancellationToken.None })!;
     }
 
     /// <summary>
-    /// A proxy running as another account can read the key only through its group, so
-    /// the opt-in mode has to survive a restrictive umask exactly as the public chain
-    /// does, and must not leak a read bit to everyone else.
-    /// </summary>
-    [Fact]
-    public async Task GroupReadableKey_Is0640EvenUnderARestrictiveUmask()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        var dir = NewDirectory();
-        var path = Path.Combine(dir, "key.pem");
-        var previous = SetProcessUmask(0x3F); // 077
-
-        try
-        {
-            await WriteAsync(path, new byte[] { 1, 2, 3 }, GroupSecret);
-            Assert.Equal(GroupSecret, File.GetUnixFileMode(path));
-        }
-        finally
-        {
-            SetProcessUmask(previous);
-            System.IO.Directory.Delete(dir, recursive: true);
-        }
-    }
-
-    /// <summary>
-    /// The whole mechanism rests on the kernel giving a new file its setgid directory's
-    /// group. Proven here with a group this test account belongs to other than its
-    /// primary one, when it has one; otherwise there is nothing to tell apart.
-    /// </summary>
-    [Fact]
-    public async Task GroupReadableKey_TakesTheSetgidDirectorysGroup()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        var dir = NewDirectory();
-
-        try
-        {
-            var groups = Run("id", "-G").Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var primary = Run("id", "-g");
-            var other = groups.FirstOrDefault(g => g != primary);
-            if (other is null)
-            {
-                return;
-            }
-
-            Run("chgrp", other + " " + dir);
-            File.SetUnixFileMode(dir, File.GetUnixFileMode(dir) | UnixFileMode.SetGroup);
-
-            var path = Path.Combine(dir, "key.pem");
-            await WriteAsync(path, new byte[] { 1, 2, 3 }, GroupSecret);
-
-            Assert.Equal(other, Run("stat", "-c %g " + path));
-            Assert.Equal(GroupSecret, File.GetUnixFileMode(path));
-        }
-        finally
-        {
-            System.IO.Directory.Delete(dir, recursive: true);
-        }
-    }
-
-    private static string Run(string file, string arguments)
-    {
-        using var process = System.Diagnostics.Process.Start(
-            new System.Diagnostics.ProcessStartInfo(file, arguments) { RedirectStandardOutput = true })
-            ?? throw new InvalidOperationException(file + " did not start.");
-        var output = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-        return output.Trim();
-    }
-
-    /// <summary>
-    /// The chain a reverse proxy reads has to be readable by the account that proxy runs
-    /// as. The mode asked for at creation goes through open(2) and is therefore masked by
-    /// the process umask — Jellyfin's images expose UMASK, and at 077 the chain lands
-    /// owner-only, so the proxy serves the previous certificate with nothing on screen to
-    /// say why. The test is worth its awkwardness because the default umask hides it: on
-    /// any ordinary machine, and on CI, this passes whether or not the code is right.
-    /// </summary>
-    [Fact]
-    public async Task PublicChain_IsReadableEvenUnderARestrictiveUmask()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        var dir = NewDirectory();
-        var path = Path.Combine(dir, "chain.pem");
-        var previous = SetProcessUmask(0x3F); // 077: deny group and other everything
-
-        try
-        {
-            await WriteAsync(path, new byte[] { 1, 2, 3 }, secret: false);
-
-            Assert.True(
-                File.GetUnixFileMode(path).HasFlag(UnixFileMode.OtherRead),
-                "a proxy running as another user could not read the chain");
-        }
-        finally
-        {
-            SetProcessUmask(previous);
-            System.IO.Directory.Delete(dir, recursive: true);
-        }
-    }
-
-    /// <summary>
-    /// The other half of the same rule: a restrictive umask must never be talked out of
-    /// tightening the private key. Only the public file is ever re-stated.
+    /// A restrictive umask must never be talked out of tightening the private key, and
+    /// a permissive one must never loosen it.
     /// </summary>
     [Fact]
     public async Task PrivateKey_StaysOwnerOnlyUnderARestrictiveUmask()
@@ -168,7 +47,7 @@ public class CertificateWriteTests
 
         try
         {
-            await WriteAsync(path, new byte[] { 1, 2, 3 }, secret: true);
+            await WriteAsync(path, new byte[] { 1, 2, 3 });
 
             Assert.Equal(
                 UnixFileMode.UserRead | UnixFileMode.UserWrite,

@@ -36,20 +36,6 @@ const stub = () => {
       Domain: '', PublicIp: '108.194.46.197', HttpPort: 8096, ResolvedAddresses: ['1.2.3.4'],
       DomainMatchesPublicIp: false, ZoneOk: null, ZoneName: null, ZoneError: null,
       ChallengeListenerExpectedPort: 80, ChallengeListenerPort: 80, ChallengeListenerError: null
-    },
-    discovery: {
-      Domain: '', Endpoint: '/var/run/docker.sock', Problem: null,
-      Apps: [
-        { Container: 'sonarr', Image: 'linuxserver/sonarr', Port: 8989, AlternatePorts: [],
-          Label: 'sonarr', Hostname: '', Risk: 'Ordinary', RiskReason: '' },
-        { Container: 'homepage', Image: 'gethomepage/homepage', Port: 80, AlternatePorts: [3000],
-          Label: 'homepage', Hostname: '', Risk: 'Ordinary', RiskReason: '' },
-        { Container: 'portainer', Image: 'portainer/portainer-ce', Port: 9000, AlternatePorts: [],
-          Label: 'portainer', Hostname: '', Risk: 'Sensitive',
-          RiskReason: 'it can start, stop and reconfigure every container' },
-        { Container: 'jellyfin', Image: 'jellyfin/jellyfin', Port: 8096, AlternatePorts: [],
-          Label: 'jellyfin', Hostname: '', Risk: 'Ordinary', RiskReason: '', IsThisServer: true }
-      ]
     }
   };
   window.ApiClient = {
@@ -59,7 +45,6 @@ const stub = () => {
       const s = window.__state;
       if (opts.url.includes('Status')) return Promise.resolve(JSON.parse(JSON.stringify(s.status)));
       if (opts.url.includes('Check')) return Promise.resolve(JSON.parse(JSON.stringify(s.check)));
-      if (opts.url.includes('Discover')) return Promise.resolve(JSON.parse(JSON.stringify(s.discovery)));
       if (opts.url.includes('Request')) { return Promise.resolve(JSON.parse(JSON.stringify(s.status))); }
       if (opts.url.includes('ConfirmDns')) return Promise.resolve(JSON.parse(JSON.stringify(s.status)));
       return Promise.reject(new Error('unknown url ' + opts.url));
@@ -254,84 +239,6 @@ assert(advanced.PublicHttpsPort === 8920, 'public HTTPS port saved');
 assert(advanced.HstsMaxAgeDays === 0, 'a deliberate zero is not replaced by the default');
 assert(advanced.ServeHttpRedirect === true, 'the listener stays on by default');
 
-// The PEM copies are what makes one certificate usable by a proxy in front of
-// everything else, so their paths must survive a save.
-await page.fill('#bpPemCert', '/etc/ssl/backporch/fullchain.pem');
-await page.fill('#bpPemKey', '/etc/ssl/backporch/privkey.pem');
-await page.click('#bpSaveAdvanced');
-await page.waitForTimeout(300);
-const pem = await page.evaluate(() => window.__state.config);
-assert(pem.PemCertificatePath === '/etc/ssl/backporch/fullchain.pem', 'PEM chain path saved');
-assert(pem.PemPrivateKeyPath === '/etc/ssl/backporch/privkey.pem', 'PEM key path saved');
-assert(pem.PemPrivateKeyGroupReadable === false, 'the key stays owner-only unless asked');
-
-await page.check('#bpPemKeyGroup');
-await page.click('#bpSaveAdvanced');
-await page.waitForTimeout(300);
-const pemGroup = await page.evaluate(() => window.__state.config);
-assert(pemGroup.PemPrivateKeyGroupReadable === true, 'group read on the key is saved when ticked');
-
-// Extra names: entered one per line, saved as a list, and blank lines dropped.
-await page.fill('#bpExtraDomains', 'home.example.com\n\n  sonarr.example.com  \n');
-await page.click('#bpSaveStep1');
-await page.waitForTimeout(300);
-const names = await page.evaluate(() => window.__saved);
-assert(Array.isArray(names.ExtraDomains), 'extra names saved as a list');
-assert(names.ExtraDomains.length === 2, 'blank lines are dropped, got ' + JSON.stringify(names.ExtraDomains));
-assert(names.ExtraDomains[1] === 'sonarr.example.com', 'names are trimmed');
-assert(names.Domain === 'jellyfin.example.com', 'the primary name is unchanged');
-
-// Discovery: the machine's own applications, offered by name.
-await page.click('#bpDiscover');
-await page.waitForTimeout(300);
-const discoveryText = await page.textContent('#bpDiscoverResult');
-assert(discoveryText.includes('sonarr.jellyfin.example.com'),
-  'a discovered app is offered as a name under the domain');
-assert(discoveryText.includes('portainer.jellyfin.example.com'),
-  'a sensitive app is still listed');
-assert(discoveryText.includes('think twice'),
-  'a sensitive app is flagged');
-assert(discoveryText.includes('reconfigure every container'),
-  'the flag explains itself');
-assert(discoveryText.includes('also 3000'),
-  'an alternate port is shown rather than silently chosen');
-assert(!discoveryText.includes('jellyfin.jellyfin.example.com'),
-  'this server is not offered a name under itself');
-assert(discoveryText.includes('already covered by your address'),
-  'this server is shown as already covered');
-
-// Ticking one adds exactly that name; the ones typed by hand survive.
-await page.evaluate(() => {
-  document.querySelector('#bpExtraDomains').value = 'typed-by-hand.example.com';
-});
-const ticks = await page.$$('#bpDiscoverResult .bp-app-tick');
-await ticks[0].check();
-await page.waitForTimeout(100);
-let namesBox = await page.inputValue('#bpExtraDomains');
-assert(namesBox.includes('typed-by-hand.example.com'), 'a hand-typed name is not disturbed');
-assert(namesBox.includes('sonarr.jellyfin.example.com'), 'ticking adds the name');
-
-// Unticking removes only that one.
-await ticks[0].uncheck();
-await page.waitForTimeout(100);
-namesBox = await page.inputValue('#bpExtraDomains');
-assert(!namesBox.includes('sonarr.jellyfin.example.com'), 'unticking removes the name');
-assert(namesBox.includes('typed-by-hand.example.com'), 'unticking leaves the rest alone');
-
-// Ticking twice must not add the name twice - a repeated identifier fails the order.
-await ticks[0].check();
-await page.waitForTimeout(100);
-await page.evaluate(() => {
-  const box = document.querySelector('#bpExtraDomains');
-  box.value = box.value + '\nsonarr.jellyfin.example.com';
-});
-await ticks[0].uncheck();
-await ticks[0].check();
-await page.waitForTimeout(100);
-namesBox = await page.inputValue('#bpExtraDomains');
-const occurrences = namesBox.split('\n').filter(n => n.trim() === 'sonarr.jellyfin.example.com').length;
-assert(occurrences === 1, 'a name is never listed twice, got ' + occurrences);
-
 // Re-entering the page is how the browser gets a fresh look at the server: pageshow
 // re-reads the configuration and the status and re-renders from them. Used below to
 // put the page in states the poll would otherwise have to be waited out for.
@@ -426,42 +333,6 @@ await page.uncheck('#bpUseStaging');
 await page.click('#bpSaveAdvanced');
 await page.waitForTimeout(300);
 
-// Discovery is re-read from scratch each time it is run, while the tick state lives only
-// in the names box. Coming back unticked would invite the user to add a name they already
-// have — and a repeated identifier makes the CA reject the whole order.
-await page.evaluate(() => {
-  document.querySelector('#bpExtraDomains').value = 'sonarr.jellyfin.example.com';
-});
-await page.click('#bpDiscover');
-await page.waitForTimeout(300);
-const reTicks = await page.$$('#bpDiscoverResult .bp-app-tick');
-assert(await reTicks[0].isChecked(), 'a name already on the certificate comes back ticked');
-assert(!(await reTicks[1].isChecked()), 'a name that was never added comes back unticked');
-
-// Docker being unreadable is ordinary — no permission, or no Docker. The endpoint answers
-// 200 with an explanation rather than an error, so a page that only rendered Apps would
-// show an empty panel and the user would conclude nothing else is running.
-await page.evaluate(() => {
-  window.__state.discovery.Problem = 'Could not read the container list from '
-    + '/var/run/docker.sock. Add the names by hand, or point this at a Docker socket '
-    + 'under Advanced.';
-});
-await page.click('#bpDiscover');
-await page.waitForTimeout(300);
-const problemText = await page.textContent('#bpDiscoverResult');
-assert(problemText.includes('Could not read the container list'), 'discovery reports why it could not run');
-assert(problemText.includes('Add the names by hand'), 'the report says what to do instead');
-
-// Every offered name is built under the domain in the box, so without one there is nothing
-// to offer — say that rather than listing bare labels that would resolve nowhere.
-await page.evaluate(() => { window.__state.discovery.Problem = null; });
-await page.fill('#bpDomain', '');
-await page.click('#bpDiscover');
-await page.waitForTimeout(300);
-assert((await page.textContent('#bpDiscoverResult')).includes('Enter your domain above first'),
-  'discovery asks for the domain before offering names under it');
-await page.fill('#bpDomain', 'jellyfin.example.com');
-
 // Jellyfin persists this configuration as XML and hands enums back as numbers as readily
 // as names. Read as a number and not recognised, a Cloudflare setup would show as the HTTP
 // default — and the next save would write that default straight over the user's choice.
@@ -494,7 +365,7 @@ assert(!(await page.isVisible('#bpIssue')), 'the certificate button is out of re
 await page.evaluate(() => {
   window.__state.config = {
     Domain: '', AccountEmail: '', Challenge: 'Http', DnsProvider: 'None', DnsApiToken: '',
-    UseStaging: true, Enabled: false, CertificatePath: '', ExtraDomains: [],
+    UseStaging: true, Enabled: false, CertificatePath: '',
     RenewDaysBeforeExpiry: 30, DnsPropagationSeconds: 60, DirectoryUrl: ''
   };
   window.__state.status = Object.assign({}, window.__state.status, {

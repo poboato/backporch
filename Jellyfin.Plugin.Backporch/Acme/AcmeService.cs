@@ -255,10 +255,9 @@ public sealed class AcmeService
             return true;
         }
 
-        // A name added after the last issuance is not on the certificate, and expiry
+        // A domain changed after the last issuance is not on the certificate, and expiry
         // alone will not notice for another two months. Without this the renewal task
-        // answers "valid for another 80 days" every day while the new name serves
-        // nothing — which looks like a proxy fault, not a missing name.
+        // answers "valid for another 80 days" every day while browsers reject the new name.
         if (MissingNames(config).Count > 0)
         {
             return true;
@@ -283,11 +282,12 @@ public sealed class AcmeService
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var wanted = config.AllDomains();
-        if (wanted.Count == 0)
+        if (string.IsNullOrEmpty(config.Domain))
         {
             return Array.Empty<string>();
         }
+
+        var wanted = new[] { config.Domain };
 
         var present = ReadNames(config);
         if (present is null)
@@ -387,22 +387,16 @@ public sealed class AcmeService
             return "No domain configured.";
         }
 
-        // Every name on the certificate is validated the same way. One bad entry fails
-        // the whole order at the certificate authority, so it is worth naming the exact
-        // offender here rather than letting the CA answer with an identifier error.
-        foreach (var name in config.AllDomains())
+        if (config.Domain.Contains('*', StringComparison.Ordinal))
         {
-            if (name.Contains('*', StringComparison.Ordinal))
-            {
-                return "Wildcard certificates are not supported \u2014 remove " + name
-                    + " and list each name in full instead.";
-            }
+            return "Wildcard certificates are not supported \u2014 enter the one name "
+                + "Jellyfin is reached at, like media.example.com.";
+        }
 
-            if (!IsValidHostname(name))
-            {
-                return name + " is not a valid hostname \u2014 enter each name in full, "
-                    + "like media.example.com, with no scheme, port, or path.";
-            }
+        if (!IsValidHostname(config.Domain))
+        {
+            return config.Domain + " is not a valid hostname \u2014 enter it as a bare name "
+                + "like media.example.com, with no scheme, port, or path.";
         }
 
         if (string.IsNullOrWhiteSpace(config.AccountEmail))
@@ -497,13 +491,6 @@ public sealed class AcmeService
         var test = config.Clone();
         test.UseStaging = true;
         test.CertificatePath = config.CertificatePath + ".test";
-
-        // A rehearsal must not publish. The staging certificate is signed by a root no
-        // browser trusts, so letting it land on the PEM paths would hand a reverse proxy
-        // serving every other application a certificate that fails on every device the
-        // moment it reloaded. The rehearsal only needs to prove the challenge answers.
-        test.PemCertificatePath = string.Empty;
-        test.PemPrivateKeyPath = string.Empty;
         return test;
     }
 
@@ -610,12 +597,7 @@ public sealed class AcmeService
         var acme = await GetOrCreateAccountAsync(config, directory, acmeHttpClient, cancellationToken).ConfigureAwait(false);
 
         _state.Report(IssuancePhase.PublishingDns, "Creating the certificate order…");
-        // One order, every name. The certificate authority opens an authorization per
-        // name and the loop below answers each in turn; a single HTTP-01 listener can
-        // satisfy all of them, because every name resolves to this same host.
-        var domains = config.AllDomains();
-        _logger.LogInformation("Ordering a certificate for {Count} name(s)", domains.Count);
-        var order = await acme.NewOrder(domains).ConfigureAwait(false);
+        var order = await acme.NewOrder(new[] { config.Domain }).ConfigureAwait(false);
         var authorizations = await order.Authorizations().ConfigureAwait(false);
 
         var placedRecords = new List<string>();
@@ -656,9 +638,7 @@ public sealed class AcmeService
 
             _state.Report(IssuancePhase.Finalizing, "Downloading the certificate…");
             var privateKey = KeyFactory.NewKey(KeyAlgorithm.ES256);
-            // The common name is the primary name; Certes adds every other identifier on
-            // the order to the request as a subject alternative name.
-            var chain = await order.Generate(new CsrInfo { CommonName = domains[0] }, privateKey)
+            var chain = await order.Generate(new CsrInfo { CommonName = config.Domain }, privateKey)
                 .ConfigureAwait(false);
 
             // Assemble the PKCS#12 with .NET's own crypto from exactly the chain the CA
@@ -668,9 +648,8 @@ public sealed class AcmeService
             var pfx = BuildPfx(chain, privateKey, config.CertificatePassword);
 
             _state.Report(IssuancePhase.WritingCertificate, "Writing the certificate to disk…");
-            await WriteCertificateAsync(config.CertificatePath, pfx, SecretMode, cancellationToken)
+            await WriteCertificateAsync(config.CertificatePath, pfx, cancellationToken)
                 .ConfigureAwait(false);
-            await WritePemAsync(config, chain, privateKey, cancellationToken).ConfigureAwait(false);
 
             using var issued = X509CertificateLoader.LoadPkcs12(pfx, config.CertificatePassword);
             return issued.NotAfter.ToUniversalTime();
@@ -890,123 +869,8 @@ public sealed class AcmeService
             ?? throw new InvalidOperationException("PKCS#12 export produced no data.");
     }
 
-    /// <summary>
-    /// Writes the chain and key in PEM form for a reverse proxy to read, when paths for
-    /// them are configured.
-    /// </summary>
-    /// <remarks>
-    /// The certificate goes out as leaf first and then each issuer, which is the order
-    /// every proxy expects; a chain assembled the other way round is accepted by the
-    /// proxy at start and then rejected by clients, which is a miserable thing to
-    /// diagnose. Failing to write these must not fail an issuance that has already
-    /// succeeded \u2014 the certificate is on disk and valid \u2014 so a problem here is
-    /// reported and swallowed.
-    /// </remarks>
-    private async Task WritePemAsync(
-        PluginConfiguration config,
-        CertificateChain chain,
-        IKey privateKey,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(config.PemCertificatePath)
-            && string.IsNullOrWhiteSpace(config.PemPrivateKeyPath))
-        {
-            return;
-        }
-
-        try
-        {
-            if (!string.IsNullOrWhiteSpace(config.PemCertificatePath))
-            {
-                var pem = new StringBuilder();
-                pem.Append(chain.Certificate.ToPem());
-
-                foreach (var issuer in chain.Issuers)
-                {
-                    pem.Append(issuer.ToPem());
-                }
-
-                await WriteCertificateAsync(
-                    config.PemCertificatePath,
-                    Encoding.ASCII.GetBytes(pem.ToString()),
-                    PublicMode,
-                    cancellationToken).ConfigureAwait(false);
-            }
-
-            if (!string.IsNullOrWhiteSpace(config.PemPrivateKeyPath))
-            {
-                if (config.PemPrivateKeyGroupReadable)
-                {
-                    WarnUnlessGroupInherited(config.PemPrivateKeyPath);
-                }
-
-                await WriteCertificateAsync(
-                    config.PemPrivateKeyPath,
-                    Encoding.ASCII.GetBytes(privateKey.ToPem()),
-                    config.PemPrivateKeyGroupReadable ? GroupSecretMode : SecretMode,
-                    cancellationToken).ConfigureAwait(false);
-            }
-
-            _logger.LogInformation("Wrote the certificate in PEM form for a reverse proxy");
-        }
-        catch (Exception ex)
-        {
-            // Deliberately unfiltered. The contract above is that a failure here cannot
-            // fail an issuance that already succeeded, and a narrower filter broke it: an
-            // escaping exception is recorded by the caller as a failed run with no
-            // expiry, which makes every later check believe a renewal is due and re-issue
-            // daily against the authority's rate limit — over a certificate that is
-            // on disk and perfectly valid.
-            _logger.LogError(
-                ex,
-                "The certificate was issued, but writing the PEM copy failed. A reverse "
-                + "proxy reading those files will keep serving the previous certificate.");
-        }
-    }
-
     /// <summary>A file holding a private key, readable by the server account alone.</summary>
     private const UnixFileMode SecretMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-
-    /// <summary>
-    /// A private key that the containing directory's group may also read: the only way a
-    /// reverse proxy running as another account can load it at all.
-    /// </summary>
-    private const UnixFileMode GroupSecretMode = SecretMode | UnixFileMode.GroupRead;
-
-    /// <summary>A file holding only public certificates.</summary>
-    private const UnixFileMode PublicMode = GroupSecretMode | UnixFileMode.OtherRead;
-
-    /// <summary>
-    /// Warns when a group-readable key would land with a group nobody chose.
-    /// </summary>
-    /// <remarks>
-    /// The group on a new file is the creating process's own (root, inside the official
-    /// container) unless its directory carries the setgid bit, in which case it is the
-    /// directory's. So the administrator chooses the group with <c>chgrp</c> and
-    /// <c>chmod g+s</c> on the directory, and this plugin never names a group itself:
-    /// a field in a web form able to hand a private key to any group on the host would
-    /// be a far larger thing to get wrong. Without the bit the key is still safe, just
-    /// readable by the wrong group, which is worth saying in the log.
-    /// </remarks>
-    private void WarnUnlessGroupInherited(string keyPath)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        var parent = Path.GetDirectoryName(Path.GetFullPath(keyPath));
-        if (string.IsNullOrEmpty(parent)
-            || !System.IO.Directory.Exists(parent)
-            || !File.GetUnixFileMode(parent).HasFlag(UnixFileMode.SetGroup))
-        {
-            _logger.LogWarning(
-                "The private key is set to be readable by its directory's group, but {Directory} "
-                + "does not exist or lacks the setgid bit, so the key will carry this server's own "
-                + "group. Create it with the proxy's group and run chmod 2750 on it.",
-                parent);
-        }
-    }
 
     /// <summary>
     /// Writes the bundle to a temporary file, created at its final permissions, then
@@ -1014,15 +878,10 @@ public sealed class AcmeService
     /// </summary>
     /// <param name="path">Where the file should end up.</param>
     /// <param name="content">The bytes to write.</param>
-    /// <param name="mode">
-    /// The permissions the file should have: <see cref="SecretMode"/> for anything
-    /// carrying a private key unless a proxy has been granted group access to it.
-    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     private static async Task WriteCertificateAsync(
         string path,
         byte[] content,
-        UnixFileMode mode,
         CancellationToken cancellationToken)
     {
         var parent = Path.GetDirectoryName(path);
@@ -1060,7 +919,7 @@ public sealed class AcmeService
 
         if (!OperatingSystem.IsWindows())
         {
-            options.UnixCreateMode = mode;
+            options.UnixCreateMode = SecretMode;
         }
 
         try
@@ -1072,15 +931,6 @@ public sealed class AcmeService
                 await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            // UnixCreateMode is applied through open(2) and so is masked by the process
-            // umask. Jellyfin's images expose UMASK, and at 077 a file a proxy is meant
-            // to read arrives at 0600 with nothing on screen to explain why. So any mode
-            // that grants access beyond the owner is re-stated exactly; never more than
-            // was asked for, and on the temporary name, before anyone can open it.
-            if (mode != SecretMode && !OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(temp, mode);
-            }
 
             // Rename keeps the mode, and replaces the old bundle in one step, so a
             // reader never sees a partial certificate.
