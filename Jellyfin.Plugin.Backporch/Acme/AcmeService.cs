@@ -891,6 +891,28 @@ public sealed class AcmeService
     }
 
     /// <summary>
+    /// Joins PEM blocks into one file, each ending in a line break.
+    /// </summary>
+    /// <remarks>
+    /// Certes returns each block without a trailing newline, so appending them as they
+    /// come leaves <c>-----END CERTIFICATE----------BEGIN CERTIFICATE-----</c> on one
+    /// line. .NET reads that, but OpenSSL does not, and OpenSSL is what nginx, Apache
+    /// and HAProxy load the file with: the proxy refuses the chain at start.
+    /// </remarks>
+    /// <param name="blocks">The PEM blocks, in the order they belong in the file.</param>
+    /// <returns>The blocks with exactly one line break after each.</returns>
+    internal static string JoinPem(IEnumerable<string> blocks)
+    {
+        var pem = new StringBuilder();
+        foreach (var block in blocks)
+        {
+            pem.Append(block.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n')).Append('\n');
+        }
+
+        return pem.ToString();
+    }
+
+    /// <summary>
     /// Writes the chain and key in PEM form for a reverse proxy to read, when paths for
     /// them are configured.
     /// </summary>
@@ -918,17 +940,18 @@ public sealed class AcmeService
         {
             if (!string.IsNullOrWhiteSpace(config.PemCertificatePath))
             {
-                var pem = new StringBuilder();
-                pem.Append(chain.Certificate.ToPem());
-
-                foreach (var issuer in chain.Issuers)
+                var blocks = new List<string> { chain.Certificate.ToPem() };
+                if (chain.Issuers is not null)
                 {
-                    pem.Append(issuer.ToPem());
+                    foreach (var issuer in chain.Issuers)
+                    {
+                        blocks.Add(issuer.ToPem());
+                    }
                 }
 
                 await WriteCertificateAsync(
                     config.PemCertificatePath,
-                    Encoding.ASCII.GetBytes(pem.ToString()),
+                    Encoding.ASCII.GetBytes(JoinPem(blocks)),
                     PublicMode,
                     cancellationToken).ConfigureAwait(false);
             }
@@ -942,7 +965,7 @@ public sealed class AcmeService
 
                 await WriteCertificateAsync(
                     config.PemPrivateKeyPath,
-                    Encoding.ASCII.GetBytes(privateKey.ToPem()),
+                    Encoding.ASCII.GetBytes(JoinPem(new[] { privateKey.ToPem() })),
                     config.PemPrivateKeyGroupReadable ? GroupSecretMode : SecretMode,
                     cancellationToken).ConfigureAwait(false);
             }

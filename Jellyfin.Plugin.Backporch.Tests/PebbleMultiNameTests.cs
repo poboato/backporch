@@ -108,8 +108,14 @@ public class PebbleMultiNameTests
                 pem.Split("-----BEGIN CERTIFICATE-----").Length - 1 >= 2,
                 "the PEM chain has no issuer, so clients would reject it");
 
+            // Counting markers is not enough: OpenSSL stops at a marker that does not
+            // start its own line, and a chain with two markers joined on one line passed
+            // the count above while OpenSSL could not read it.
+            PemChainTests.AssertWellFormedPem(pem, pem.Split("-----BEGIN CERTIFICATE-----").Length - 1);
+
             var key = await File.ReadAllTextAsync(config.PemPrivateKeyPath);
             Assert.Contains("PRIVATE KEY", key, StringComparison.Ordinal);
+            PemChainTests.AssertWellFormedPem(key, 1);
 
             if (!OperatingSystem.IsWindows())
             {
