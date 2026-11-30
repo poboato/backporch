@@ -65,24 +65,6 @@ public class SetupValidationTests
         Assert.Equal("No domain configured.", Validate(config));
     }
 
-    /// <summary>
-    /// The primary name is the certificate's common name and the address a stray
-    /// plain-HTTP request is sent to. With it blank, <c>AllDomains()</c> would happily
-    /// promote the first extra name into both roles — issuing a certificate whose subject
-    /// is some other application, for a server that then redirects to it.
-    /// </summary>
-    [Fact]
-    public void ExtraNamesCannotStandInForAMissingPrimaryName()
-    {
-        var config = Ready();
-        config.Domain = string.Empty;
-        config.ExtraDomains = new List<string> { "sonarr.example.com", "home.example.com" };
-
-        // The extras alone would look like a perfectly good name list.
-        Assert.Equal(new[] { "sonarr.example.com", "home.example.com" }, config.AllDomains());
-        Assert.Equal("No domain configured.", Validate(config));
-    }
-
     [Fact]
     public void AMissingContactEmailIsRefused()
     {
@@ -167,19 +149,9 @@ public class SetupValidationTests
     }
 
     /// <summary>
-    /// DOCUMENTS A BUG (asserts today's behaviour so the suite stays green).
-    /// <para>
-    /// Validation tolerates surrounding whitespace on the primary name, because it checks
-    /// <c>AllDomains()</c>, which trims. The plain-HTTP listener does not: it validates the
-    /// raw <see cref="PluginConfiguration.Domain"/> and gives up on anything that is not a
-    /// hostname. So a padded domain passes the gate and then issues with no listener bound
-    /// — the certificate authority's fetch reaches nothing, and the only clue is a
-    /// connection failure from the CA. The two should agree; today they do not.
-    /// </para>
-    /// <para>
-    /// Not reachable through the setup page, which trims on save, but reachable by editing
-    /// the persisted configuration by hand.
-    /// </para>
+    /// A padded domain, reachable by editing the stored configuration by hand, must both
+    /// validate and bind the plain-HTTP listener. When the two disagreed, it validated
+    /// and then issued with nothing listening, failing only by timeout.
     /// </summary>
     [Fact]
     public void PaddedDomain_StillBindsTheListener()
@@ -189,9 +161,6 @@ public class SetupValidationTests
 
         Assert.Null(Validate(config));
 
-        // Validation reads the trimmed name list while the listener gate read the raw
-        // value, so a padded domain used to validate happily and then never bind — an
-        // issuance that could only fail by timing out, blamed on the user's port forward.
         Assert.Equal(80, AcmeHttpServer.WantedPort(config));
         Assert.Equal("jellyfin.example.com", config.Domain);
     }

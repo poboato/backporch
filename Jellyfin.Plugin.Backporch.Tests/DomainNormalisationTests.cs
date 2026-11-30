@@ -55,7 +55,7 @@ public class DomainNormalisationTests
     {
         var config = new PluginConfiguration { Domain = "  media.example.com  " };
 
-        Assert.Equal(new[] { "media.example.com" }, config.AllDomains());
+        Assert.Equal("media.example.com", config.Domain);
     }
 
     /// <summary>

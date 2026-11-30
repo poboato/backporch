@@ -27,7 +27,6 @@ public class GuidedRehearsalTests
         Enabled = true,
         Challenge = ChallengeKind.Http,
         Domain = "jellyfin.example.com",
-        ExtraDomains = new List<string> { "home.example.com", "sonarr.example.com" },
         AccountEmail = "someone@example.com",
         CertificatePath = "/data/backporch/certificate.pfx"
     };
@@ -50,54 +49,14 @@ public class GuidedRehearsalTests
     }
 
     /// <summary>
-    /// A rehearsal that proved a different set of names has proved nothing useful: the CA
-    /// opens one authorization per name, so a name only production carries is a name only
-    /// production ever tries — which is exactly the failure the rehearsal exists to catch
-    /// before it costs a production rate limit.
+    /// A rehearsal that proved a different name has proved nothing useful: it exists to
+    /// catch a failure before it costs a production rate limit.
     /// </summary>
     [Fact]
-    public void TheRehearsalProvesEveryNameTheRealRunWillAskFor()
+    public void TheRehearsalProvesTheNameTheRealRunWillAskFor()
     {
         var config = Live();
 
-        Assert.Equal(config.AllDomains(), Rehearsal(config).AllDomains());
-    }
-
-    /// <summary>
-    /// <c>Clone</c> goes through a serializer precisely so nothing is shared by reference.
-    /// A shallow copy would hand the rehearsal the live name list, and anything it did to
-    /// that list would silently rewrite what the user typed.
-    /// </summary>
-    [Fact]
-    public void TheRehearsalGetsItsOwnNameListNotTheLiveOne()
-    {
-        var config = Live();
-        var rehearsal = Rehearsal(config);
-
-        rehearsal.ExtraDomains.Clear();
-        rehearsal.ExtraDomains.Add("something-else.example.com");
-
-        Assert.Equal(
-            new[] { "home.example.com", "sonarr.example.com" }, config.ExtraDomains);
-    }
-
-    /// <summary>
-    /// <c>AllDomains</c> promises a fresh list each call so callers can hand it straight to
-    /// the ACME client. The client sorts and mutates what it is given; if that were the
-    /// configuration's own list, one issuance would reorder the user's names on disk.
-    /// </summary>
-    [Fact]
-    public void AllDomainsHandsBackAListTheCallerMayKeep()
-    {
-        var config = Live();
-
-        var names = config.AllDomains();
-        names.Add("injected.example.com");
-        names.RemoveAt(0);
-
-        Assert.Equal(
-            new[] { "jellyfin.example.com", "home.example.com", "sonarr.example.com" },
-            config.AllDomains());
-        Assert.Equal(new[] { "home.example.com", "sonarr.example.com" }, config.ExtraDomains);
+        Assert.Equal(config.Domain, Rehearsal(config).Domain);
     }
 }
